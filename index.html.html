@@ -139,6 +139,36 @@
     background: var(--ink); color: var(--bg);
   }
 
+  /* Cloud sync indicator */
+  .masthead-right {
+    display: flex; align-items: center; gap: 14px;
+  }
+  .sync-status {
+    display: flex; align-items: center; gap: 7px;
+    font-family: var(--font-mono); font-size: 10px;
+    text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--ink-soft);
+    padding: 5px 10px;
+    background: var(--bg-deep);
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .sync-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+    transition: background 0.3s ease;
+  }
+  .sync-status[data-state="syncing"] .sync-dot {
+    animation: pulse 1s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.4; transform: scale(1.3); }
+  }
+
   /* ===============================================
      Page container
      =============================================== */
@@ -607,6 +637,9 @@
     .brand-sub { display: none; }
     .tabs { width: 100%; order: 3; justify-content: center; }
     .tab { padding: 8px 14px; font-size: 12px; flex: 1; }
+    .sync-status { padding: 4px 8px; font-size: 9px; }
+    .sync-status span:not(.sync-dot) { display: none; }
+    .masthead-right { gap: 8px; }
 
     .page { padding: 24px 18px 60px; }
     .page-title { font-size: 36px; }
@@ -914,9 +947,16 @@
       </button>
     </nav>
 
-    <div class="lang-toggle">
-      <button class="lang-btn active" data-lang="en">EN</button>
-      <button class="lang-btn" data-lang="ar">AR</button>
+    <div class="masthead-right">
+      <div class="sync-status" id="sync-status" title="Cloud sync status">
+        <span class="sync-dot" style="background:var(--ink-soft)"></span>
+        <span class="lbl-en">Loading…</span>
+        <span class="lbl-ar ar" style="display:none">جار التحميل…</span>
+      </div>
+      <div class="lang-toggle">
+        <button class="lang-btn active" data-lang="en">EN</button>
+        <button class="lang-btn" data-lang="ar">AR</button>
+      </div>
     </div>
   </div>
 </header>
@@ -1322,6 +1362,42 @@
       </div>
     </div>
 
+    <!-- Shared ledger info card -->
+    <div class="settings-card" style="margin-top: 24px; border-left: 3px solid var(--copper);">
+      <div class="settings-card-header">
+        <div class="settings-card-title">
+          <span class="lbl-en">Shared Ledger</span>
+          <span class="lbl-ar ar" style="display:none">السجل المشترك</span>
+        </div>
+        <div class="settings-card-sub" id="shared-status-label">—</div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <div style="font-size: 13px; color: var(--ink-soft); line-height: 1.6;">
+          <span class="lbl-en">Set your name here so your friend can see who added each entry. All data syncs automatically to the shared Google Sheet.</span>
+          <span class="lbl-ar ar" style="display:none">اكتب اسمك هنا ليعرف شريكك من أضاف كل بند. كل البيانات تتزامن تلقائياً مع شيت جوجل المشترك.</span>
+        </div>
+
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <label style="flex: 0 0 auto; font-family: var(--font-mono); font-size: 10px; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.15em;">
+            <span class="lbl-en">Your name</span>
+            <span class="lbl-ar ar" style="display:none">اسمك</span>
+          </label>
+          <input type="text" id="device-name-input" placeholder="e.g. Marwan"
+                 style="flex: 1; min-width: 180px; background: #FCF9F1; border: 1px solid var(--rule); padding: 10px 12px; font-family: var(--font-body); font-size: 14px;" />
+          <button class="cat-add-btn" id="save-device-name">
+            <span class="lbl-en">Save</span><span class="lbl-ar ar" style="display:none">حفظ</span>
+          </button>
+        </div>
+
+        <button class="btn-secondary" id="force-sync"
+                style="align-self: flex-start; padding: 10px 18px; font-size: 12px;">
+          <span class="lbl-en">⟳ Sync now</span>
+          <span class="lbl-ar ar" style="display:none">⟳ مزامنة الآن</span>
+        </button>
+      </div>
+    </div>
+
     <div class="settings-card danger-card">
       <div class="settings-card-header">
         <div class="settings-card-title" style="color: var(--bad)">
@@ -1450,98 +1526,314 @@
 
 <script>
 /* =====================================================
-   STATE & STORAGE
+   STATE & CLOUD STORAGE
    ===================================================== */
+
+// ⚙️  PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL BETWEEN THE QUOTES BELOW.
+//     Example: "https://script.google.com/macros/s/AKfycbx...xyz/exec"
+//     If left empty, the app falls back to local-only storage on this device.
+const API_URL = "https://script.google.com/macros/s/AKfycbwksnurDotCW8WYYxTxiTgDQgfDvTa5SrclS6EUtTIwYxiJLMEIZf-gP7WyrIag4Fag/exec";
+
 const DEFAULTS = {
-  incomeCategories: [
-    "Product Sales", "Wholesale", "Repair Service", "Other Income"
-  ],
-  expenseCategories: [
-    "Stock Purchase", "Marketing", "Packaging", "Shipping",
-    "Rent", "Salaries", "Bills", "Other"
-  ],
-  channels: [
-    "TikTok", "Instagram", "Website", "WhatsApp", "Walk-in", "Phone", "Other"
-  ],
-  payments: [
-    "Cash", "InstaPay", "Vodafone Cash", "Bank Transfer", "Card", "COD"
-  ],
+  incomeCategories: ["Product Sales", "Wholesale", "Repair Service", "Other Income"],
+  expenseCategories: ["Stock Purchase", "Marketing", "Packaging", "Shipping",
+                      "Rent", "Salaries", "Bills", "Other"],
+  channels:  ["TikTok", "Instagram", "Website", "WhatsApp", "Walk-in", "Phone", "Bosta", "Other"],
+  payments:  ["Cash", "InstaPay", "Vodafone Cash", "Bank Transfer", "Card", "COD"],
   income: [],
   expenses: [],
   lang: "en"
 };
 
-let state = {
-  ...DEFAULTS,
-  income: [],
-  expenses: []
-};
+let state = { ...DEFAULTS, income: [], expenses: [] };
+let syncStatus = "idle";        // idle | syncing | ok | offline | error
+let deviceName = "";            // persisted per-device label
+let pollTimer = null;
 
-/* Persist via window.storage if available, else localStorage */
-const STORAGE_KEY = "ledger_car_accessories_v1";
+const LOCAL_KEY = "ledger_car_accessories_v2";
+const DEVICE_NAME_KEY = "ledger_device_name";
+const LANG_KEY = "ledger_lang";
 
-async function saveState() {
-  const payload = JSON.stringify(state);
+/* --- small local helpers kept as fallback when API_URL is blank --- */
+function saveLocal() {
   try {
-    if (typeof window.storage !== "undefined" && window.storage.set) {
-      await window.storage.set(STORAGE_KEY, payload);
-    } else {
-      localStorage.setItem(STORAGE_KEY, payload);
+    localStorage.setItem(LOCAL_KEY, JSON.stringify({
+      income: state.income,
+      expenses: state.expenses,
+      incomeCategories: state.incomeCategories,
+      expenseCategories: state.expenseCategories,
+      channels: state.channels,
+      payments: state.payments
+    }));
+  } catch (e) {}
+}
+function loadLocal() {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (e) { return null; }
+}
+
+/* --- Cloud API --- */
+async function apiCall(action, payload) {
+  if (!API_URL) throw new Error("NO_API_URL");
+  const body = JSON.stringify({ action, ...payload });
+  // Apps Script web apps handle POST. Using text/plain avoids CORS preflight.
+  const res = await fetch(API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: body,
+    redirect: "follow"
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || "API error");
+  return json.data;
+}
+
+function setSyncStatus(s) {
+  syncStatus = s;
+  const el = document.getElementById("sync-status");
+  if (!el) return;
+  el.setAttribute("data-state", s);
+  const isAr = state.lang === "ar";
+  const map = {
+    idle:    { dot: "var(--ink-soft)", en: "Offline mode", ar: "بدون اتصال" },
+    syncing: { dot: "var(--copper)",   en: "Syncing…",     ar: "جار المزامنة…" },
+    ok:      { dot: "var(--good)",     en: "Synced",       ar: "متزامن" },
+    offline: { dot: "var(--warn)",     en: "Offline — saved locally", ar: "حفظ محلي" },
+    error:   { dot: "var(--bad)",      en: "Sync error",   ar: "خطأ" }
+  };
+  const cfg = map[s] || map.idle;
+  el.innerHTML =
+    `<span class="sync-dot" style="background:${cfg.dot}"></span>` +
+    `<span>${isAr ? cfg.ar : cfg.en}</span>`;
+}
+
+async function syncFromCloud() {
+  if (!API_URL) return false;
+  setSyncStatus("syncing");
+  try {
+    const data = await apiCall("getAll", {});
+    state.income = data.income || [];
+    state.expenses = data.expenses || [];
+    if (data.settings) {
+      ["incomeCategories","expenseCategories","channels","payments"].forEach(k => {
+        if (Array.isArray(data.settings[k])) state[k] = data.settings[k];
+      });
     }
-  } catch (e) {
-    try { localStorage.setItem(STORAGE_KEY, payload); } catch(_) {}
+    saveLocal();  // keep a local cache for offline viewing
+    setSyncStatus("ok");
+    return true;
+  } catch (err) {
+    console.warn("sync failed:", err.message);
+    setSyncStatus("offline");
+    return false;
   }
+}
+
+async function pushIncome(entry) {
+  entry.addedBy = deviceName;
+  if (API_URL) {
+    setSyncStatus("syncing");
+    try {
+      const saved = await apiCall("addIncome", { entry });
+      // Replace local optimistic entry with server version (canonical id)
+      state.income.push(saved);
+      saveLocal();
+      setSyncStatus("ok");
+      return true;
+    } catch (err) {
+      console.warn("pushIncome failed:", err.message);
+      // Save locally and queue for later
+      state.income.push(entry);
+      queueOffline("addIncome", { entry });
+      saveLocal();
+      setSyncStatus("offline");
+      return false;
+    }
+  } else {
+    state.income.push(entry);
+    saveLocal();
+    return true;
+  }
+}
+
+async function pushExpense(entry) {
+  entry.addedBy = deviceName;
+  if (API_URL) {
+    setSyncStatus("syncing");
+    try {
+      const saved = await apiCall("addExpense", { entry });
+      state.expenses.push(saved);
+      saveLocal();
+      setSyncStatus("ok");
+      return true;
+    } catch (err) {
+      console.warn("pushExpense failed:", err.message);
+      state.expenses.push(entry);
+      queueOffline("addExpense", { entry });
+      saveLocal();
+      setSyncStatus("offline");
+      return false;
+    }
+  } else {
+    state.expenses.push(entry);
+    saveLocal();
+    return true;
+  }
+}
+
+async function pushDelete(kind, id) {
+  if (kind === "income")  state.income   = state.income.filter(t => t.id !== id);
+  if (kind === "expense") state.expenses = state.expenses.filter(t => t.id !== id);
+  saveLocal();
+  if (API_URL) {
+    setSyncStatus("syncing");
+    try {
+      await apiCall("deleteEntry", { kind, id });
+      setSyncStatus("ok");
+    } catch (err) {
+      queueOffline("deleteEntry", { kind, id });
+      setSyncStatus("offline");
+    }
+  }
+}
+
+async function pushSettings() {
+  if (!API_URL) { saveLocal(); return; }
+  setSyncStatus("syncing");
+  try {
+    await apiCall("updateSettings", { settings: {
+      incomeCategories:  state.incomeCategories,
+      expenseCategories: state.expenseCategories,
+      channels:          state.channels,
+      payments:          state.payments
+    }});
+    saveLocal();
+    setSyncStatus("ok");
+  } catch (err) {
+    queueOffline("updateSettings", {});
+    saveLocal();
+    setSyncStatus("offline");
+  }
+}
+
+async function pushClearAll() {
+  state.income = [];
+  state.expenses = [];
+  saveLocal();
+  if (API_URL) {
+    setSyncStatus("syncing");
+    try {
+      await apiCall("clearAll", {});
+      setSyncStatus("ok");
+    } catch (err) {
+      setSyncStatus("offline");
+    }
+  }
+}
+
+/* --- Offline queue: replay queued writes when we come back online --- */
+const QUEUE_KEY = "ledger_offline_queue_v1";
+function queueOffline(action, payload) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+    arr.push({ action, payload, queuedAt: Date.now() });
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(arr));
+  } catch (_) {}
+}
+async function flushQueue() {
+  if (!API_URL) return;
+  let arr = [];
+  try { arr = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]"); } catch(_) {}
+  if (!arr.length) return;
+  const remaining = [];
+  for (const item of arr) {
+    try {
+      await apiCall(item.action, item.payload);
+    } catch (_) {
+      remaining.push(item);
+    }
+  }
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
 }
 
 async function loadState() {
-  let raw = null;
+  // Language preference from localStorage (per-device)
   try {
-    if (typeof window.storage !== "undefined" && window.storage.get) {
-      try {
-        const result = await window.storage.get(STORAGE_KEY);
-        if (result && result.value) raw = result.value;
-      } catch(_) {}
-    }
-    if (!raw) raw = localStorage.getItem(STORAGE_KEY);
-  } catch (e) {}
+    const savedLang = localStorage.getItem(LANG_KEY);
+    if (savedLang) state.lang = savedLang;
+  } catch (_) {}
 
-  if (raw) {
-    try {
-      const loaded = JSON.parse(raw);
-      state = { ...DEFAULTS, ...loaded };
-      // Ensure arrays
-      ["incomeCategories","expenseCategories","channels","payments","income","expenses"].forEach(k=>{
-        if (!Array.isArray(state[k])) state[k] = DEFAULTS[k];
-      });
-    } catch (e) {
-      seedSampleData();
+  // Device name
+  try {
+    deviceName = localStorage.getItem(DEVICE_NAME_KEY) || "";
+  } catch (_) { deviceName = ""; }
+
+  if (API_URL) {
+    // Try cloud first
+    const ok = await syncFromCloud();
+    if (!ok) {
+      // Fall back to local cache
+      const local = loadLocal();
+      if (local) Object.assign(state, local);
     }
+    // Kick off queue flush + polling for new entries from other devices
+    await flushQueue();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      await flushQueue();
+      const before = state.income.length + state.expenses.length;
+      const ok = await syncFromCloud();
+      if (ok) {
+        const after = state.income.length + state.expenses.length;
+        if (after !== before) {
+          renderDashboard();
+          renderTables();
+          renderSettings();
+        }
+      }
+    }, 15000);
   } else {
-    seedSampleData();
-    await saveState();
+    setSyncStatus("idle");
+    const local = loadLocal();
+    if (local) {
+      Object.assign(state, local);
+    } else {
+      seedSampleData();
+      saveLocal();
+    }
   }
 }
 
+async function saveState() {
+  // Legacy alias — some callers still use this. Keep it as a local-save.
+  // (Language pref saved separately.)
+  try { localStorage.setItem(LANG_KEY, state.lang); } catch(_) {}
+  saveLocal();
+}
+
 function seedSampleData() {
-  state = { ...DEFAULTS, income: [], expenses: [] };
-  // Provide a few sample transactions to make the dashboard look alive
+  // Used ONLY when running without API_URL and with empty localStorage.
   const today = new Date();
   const y = today.getFullYear();
   state.income = [
-    { id: id(), date: dateStr(y, 1, 4),  category: "Product Sales", description: "3x phone holders", amount: 600,  channel: "TikTok" },
-    { id: id(), date: dateStr(y, 1, 18), category: "Product Sales", description: "Dash cam — Ahmed", amount: 950,  channel: "Instagram" },
-    { id: id(), date: dateStr(y, 2, 10), category: "Product Sales", description: "4x phone holders", amount: 800,  channel: "TikTok" },
-    { id: id(), date: dateStr(y, 2, 22), category: "Wholesale",      description: "Bulk order",       amount: 2200, channel: "WhatsApp" },
-    { id: id(), date: dateStr(y, 3, 5),  category: "Product Sales", description: "Cleaning kits",    amount: 500,  channel: "Walk-in" },
-    { id: id(), date: dateStr(y, 3, 18), category: "Product Sales", description: "Floor mats",       amount: 1100, channel: "Website" },
+    { id: id(), date: dateStr(y, 1, 4),  category: "Product Sales", description: "3x phone holders", amount: 600,  channel: "TikTok",    addedBy: "" },
+    { id: id(), date: dateStr(y, 1, 18), category: "Product Sales", description: "Dash cam — Ahmed", amount: 950,  channel: "Instagram", addedBy: "" },
+    { id: id(), date: dateStr(y, 2, 10), category: "Product Sales", description: "4x phone holders", amount: 800,  channel: "TikTok",    addedBy: "" },
+    { id: id(), date: dateStr(y, 2, 22), category: "Wholesale",      description: "Bulk order",       amount: 2200, channel: "WhatsApp",  addedBy: "" },
+    { id: id(), date: dateStr(y, 3, 5),  category: "Product Sales", description: "Cleaning kits",    amount: 500,  channel: "Walk-in",   addedBy: "" },
+    { id: id(), date: dateStr(y, 3, 18), category: "Product Sales", description: "Floor mats",       amount: 1100, channel: "Website",   addedBy: "" },
   ];
   state.expenses = [
-    { id: id(), date: dateStr(y, 1, 2),  category: "Stock Purchase", description: "Initial restock",   amount: 8000, payment: "Bank Transfer" },
-    { id: id(), date: dateStr(y, 1, 10), category: "Marketing",       description: "TikTok ads Jan",   amount: 1200, payment: "Card" },
-    { id: id(), date: dateStr(y, 1, 25), category: "Shipping",        description: "Bosta deliveries",  amount: 350, payment: "Cash" },
-    { id: id(), date: dateStr(y, 2, 5),  category: "Marketing",       description: "Instagram ads",     amount: 900, payment: "Card" },
-    { id: id(), date: dateStr(y, 2, 28), category: "Rent",            description: "Monthly rent",      amount: 2500, payment: "Bank Transfer" },
-    { id: id(), date: dateStr(y, 3, 30), category: "Rent",            description: "Monthly rent",      amount: 2500, payment: "Bank Transfer" },
+    { id: id(), date: dateStr(y, 1, 2),  category: "Stock Purchase", description: "Initial restock",   amount: 8000, payment: "Bank Transfer", addedBy: "" },
+    { id: id(), date: dateStr(y, 1, 10), category: "Marketing",       description: "TikTok ads Jan",   amount: 1200, payment: "Card",           addedBy: "" },
+    { id: id(), date: dateStr(y, 1, 25), category: "Shipping",        description: "Bosta deliveries",  amount: 350, payment: "Cash",           addedBy: "" },
+    { id: id(), date: dateStr(y, 2, 5),  category: "Marketing",       description: "Instagram ads",     amount: 900, payment: "Card",           addedBy: "" },
+    { id: id(), date: dateStr(y, 2, 28), category: "Rent",            description: "Monthly rent",      amount: 2500, payment: "Bank Transfer", addedBy: "" },
+    { id: id(), date: dateStr(y, 3, 30), category: "Rent",            description: "Monthly rent",      amount: 2500, payment: "Bank Transfer", addedBy: "" },
   ];
 }
 
@@ -1781,7 +2073,7 @@ function renderRecent() {
       <li class="recent-item">
         <div class="recent-info">
           <div class="recent-desc">${escapeHtml(t.description || t.category)}</div>
-          <div class="recent-date">${fmtDateLong(t.date)} · ${escapeHtml(t.category)}</div>
+          <div class="recent-date">${fmtDateLong(t.date)} · ${escapeHtml(t.category)}${t.addedBy ? ' · ' + escapeHtml(t.addedBy) : ''}</div>
         </div>
         <div class="recent-amt ${kind === 'in' ? 'in' : 'out'}">${kind === 'in' ? '+' : '−'}${fmtMoney(t.amount)}</div>
       </li>
@@ -1815,7 +2107,7 @@ function renderTables() {
       <tr>
         <td class="col-date">${fmtDateLong(t.date)}</td>
         <td><span class="col-cat">${escapeHtml(t.category)}</span></td>
-        <td class="col-notes">${escapeHtml(t.description || "—")}</td>
+        <td class="col-notes">${escapeHtml(t.description || "—")}${t.addedBy ? ' <span style="color:var(--ink-soft);font-size:11px">· ' + escapeHtml(t.addedBy) + '</span>' : ''}</td>
         <td class="col-notes">${escapeHtml(t[kind === 'in' ? 'channel' : 'payment'] || "—")}</td>
         <td class="col-amt ${kind === 'in' ? 'in' : 'out'}">${kind === 'in' ? '+' : '−'}${fmtMoney(t.amount)}</td>
         <td><button class="delete-btn" data-kind="${kind}" data-id="${t.id}" title="Delete">×</button></td>
@@ -1825,17 +2117,12 @@ function renderTables() {
   renderRows(inTbody, sortedIn, "in");
   renderRows(exTbody, sortedEx, "out");
 
-  // Attach delete handlers
-  document.querySelectorAll(".delete-btn").forEach(btn => {
-    btn.addEventListener("click", async (e) => {
+  // Attach delete handlers — scoped to the two tables only
+  document.querySelectorAll("#income-tbody .delete-btn, #expense-tbody .delete-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
       const id = btn.dataset.id;
-      const kind = btn.dataset.kind;
-      if (kind === "in") {
-        state.income = state.income.filter(t => t.id !== id);
-      } else {
-        state.expenses = state.expenses.filter(t => t.id !== id);
-      }
-      await saveState();
+      const kind = btn.dataset.kind === "in" ? "income" : "expense";
+      await pushDelete(kind, id);
       renderTables();
       renderDashboard();
       toast(state.lang==="ar" ? "تم الحذف" : "Deleted");
@@ -1871,7 +2158,7 @@ function renderSettings() {
       const key = btn.dataset.key;
       const idx = parseInt(btn.dataset.idx, 10);
       state[key].splice(idx, 1);
-      await saveState();
+      await pushSettings();
       renderSettings();
       populateSelectors();
       toast(state.lang==="ar" ? "تم الحذف" : "Removed");
@@ -1977,8 +2264,7 @@ async function init() {
       toast(state.lang==="ar" ? "أدخل مبلغ صحيح" : "Enter a valid amount");
       return;
     }
-    state.income.push(entry);
-    await saveState();
+    await pushIncome(entry);
     e.target.reset();
     document.querySelector('#form-income input[name="date"]').value = today;
     renderTables();
@@ -2002,8 +2288,7 @@ async function init() {
       toast(state.lang==="ar" ? "أدخل مبلغ صحيح" : "Enter a valid amount");
       return;
     }
-    state.expenses.push(entry);
-    await saveState();
+    await pushExpense(entry);
     e.target.reset();
     document.querySelector('#form-expense input[name="date"]').value = today;
     renderTables();
@@ -2022,7 +2307,7 @@ async function init() {
     }
     state[key].push(v);
     inp.value = "";
-    await saveState();
+    await pushSettings();
     renderSettings();
     populateSelectors();
     toast(state.lang==="ar" ? "تم الإضافة" : "Added");
@@ -2051,15 +2336,50 @@ async function init() {
   // Reset
   document.getElementById("reset-data").addEventListener("click", async () => {
     const msg = state.lang==="ar"
-      ? "هل أنت متأكد من حذف كل العمليات؟"
-      : "Are you sure? This deletes every income and expense entry.";
+      ? "هل أنت متأكد من حذف كل العمليات؟ سيؤثر هذا على كل الأجهزة المشتركة."
+      : "Are you sure? This deletes every income and expense entry — affects ALL devices sharing this ledger.";
     if (!confirm(msg)) return;
-    state.income = [];
-    state.expenses = [];
-    await saveState();
+    await pushClearAll();
     renderDashboard();
     renderTables();
     toast(state.lang==="ar" ? "تم الحذف" : "All cleared");
+  });
+
+  // ====== SHARED LEDGER WIRING ======
+  // Populate current device name
+  const deviceNameInput = document.getElementById("device-name-input");
+  if (deviceNameInput) deviceNameInput.value = deviceName || "";
+
+  // Set the shared-ledger status label
+  const statusLabel = document.getElementById("shared-status-label");
+  if (statusLabel) {
+    statusLabel.textContent = API_URL ? "CLOUD" : "LOCAL ONLY";
+    statusLabel.style.color = API_URL ? "var(--good)" : "var(--warn)";
+  }
+
+  document.getElementById("save-device-name").addEventListener("click", () => {
+    const v = (deviceNameInput.value || "").trim();
+    deviceName = v;
+    try { localStorage.setItem(DEVICE_NAME_KEY, v); } catch(_) {}
+    toast(state.lang==="ar" ? "تم الحفظ" : "Saved");
+  });
+  deviceNameInput.addEventListener("keypress", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("save-device-name").click();
+    }
+  });
+
+  document.getElementById("force-sync").addEventListener("click", async () => {
+    await flushQueue();
+    const ok = await syncFromCloud();
+    renderDashboard();
+    renderTables();
+    renderSettings();
+    populateSelectors();
+    toast(ok
+      ? (state.lang==="ar" ? "تم المزامنة" : "Synced")
+      : (state.lang==="ar" ? "تعذّر الاتصال" : "Couldn't reach cloud"));
   });
 
   // ====== BOSTA IMPORT WIRING ======
@@ -2439,12 +2759,14 @@ async function performImport() {
 
   let importedIncome = 0;
   let importedFees   = 0;
-  usable.forEach(e => {
+  // Sequential so the Apps Script doesn't see a thundering herd; also lets
+  // the sync status indicator update meaningfully.
+  for (const e of usable) {
     const desc = [e.tracking ? `Bosta #${e.tracking}` : null,
                   e.customer || null,
                   e.city ? `(${e.city})` : null]
                  .filter(Boolean).join(" — ");
-    state.income.push({
+    await pushIncome({
       id: id(),
       date: e.date,
       category: incomeCat,
@@ -2454,7 +2776,7 @@ async function performImport() {
     });
     importedIncome++;
     if (includeFees && e.fee && e.fee > 0) {
-      state.expenses.push({
+      await pushExpense({
         id: id(),
         date: e.date,
         category: state.expenseCategories.includes("Shipping") ? "Shipping" : state.expenseCategories[0],
@@ -2464,9 +2786,8 @@ async function performImport() {
       });
       importedFees++;
     }
-  });
+  }
 
-  await saveState();
   renderTables();
   renderDashboard();
 
