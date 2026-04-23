@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700;9..144,800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Cairo:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 <style>
   /* ===============================================
@@ -1107,12 +1108,12 @@
           <span class="lbl-ar ar" style="display:none">استيراد جماعي من بوسطة</span>
         </div>
         <div class="import-card-sub">
-          <span class="lbl-en">Skip the typing. Drop a Bosta orders CSV and we'll add the deliveries as income (and shipping fees as expenses).</span>
-          <span class="lbl-ar ar" style="display:none">استورد طلبات بوسطة دفعة واحدة كدخل، ورسوم الشحن كمصروفات.</span>
+          <span class="lbl-en">Skip the typing. Drop a Bosta orders export (CSV or Excel) and we'll add the deliveries as income (and shipping fees as expenses).</span>
+          <span class="lbl-ar ar" style="display:none">استورد طلبات بوسطة دفعة واحدة (CSV أو Excel) كدخل، ورسوم الشحن كمصروفات.</span>
         </div>
       </div>
       <button class="import-btn" id="open-import-modal">
-        <span class="lbl-en">Import CSV →</span>
+        <span class="lbl-en">Import file →</span>
         <span class="lbl-ar ar" style="display:none">استيراد ←</span>
       </button>
     </div>
@@ -1437,21 +1438,21 @@
       <div id="import-step-1">
         <ol class="step-list">
           <li><span class="lbl-en">Open your Bosta dashboard → Orders</span><span class="lbl-ar ar" style="display:none">افتح لوحة بوسطة ← الطلبات</span></li>
-          <li><span class="lbl-en">Click "Export" to download a CSV of your orders</span><span class="lbl-ar ar" style="display:none">اضغط "تصدير" لتحميل ملف CSV للطلبات</span></li>
+          <li><span class="lbl-en">Click "Export" to download your orders (CSV or Excel)</span><span class="lbl-ar ar" style="display:none">اضغط "تصدير" لتحميل الطلبات (CSV أو Excel)</span></li>
           <li><span class="lbl-en">Drop the file below — column matching is automatic</span><span class="lbl-ar ar" style="display:none">اسقط الملف بالأسفل — مطابقة الأعمدة تلقائية</span></li>
         </ol>
 
         <label class="file-drop" id="file-drop">
           <div class="file-drop-icon">↓</div>
           <div class="file-drop-text">
-            <span class="lbl-en">Drop CSV file here</span>
-            <span class="lbl-ar ar" style="display:none">اسقط الملف هنا</span>
+            <span class="lbl-en">Drop CSV or Excel file here</span>
+            <span class="lbl-ar ar" style="display:none">اسقط ملف CSV أو Excel هنا</span>
           </div>
           <div class="file-drop-sub">
-            <span class="lbl-en">or tap to choose · CSV only</span>
-            <span class="lbl-ar ar" style="display:none">أو اضغط للاختيار</span>
+            <span class="lbl-en">or tap to choose · .csv, .xlsx, .xls</span>
+            <span class="lbl-ar ar" style="display:none">أو اضغط للاختيار · CSV / Excel</span>
           </div>
-          <input type="file" id="csv-file-input" accept=".csv,text/csv" />
+          <input type="file" id="csv-file-input" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" />
         </label>
       </div>
 
@@ -2482,14 +2483,31 @@ function goToImportStep(n) {
 
 function handleFile(file) {
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".csv") && file.type !== "text/csv") {
-    toast(state.lang==="ar" ? "يجب أن يكون CSV" : "File must be a CSV");
+  const name = file.name.toLowerCase();
+  const isCSV  = name.endsWith(".csv")  || file.type === "text/csv";
+  const isXLSX = name.endsWith(".xlsx") || name.endsWith(".xls") ||
+                 file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+                 file.type === "application/vnd.ms-excel";
+  if (!isCSV && !isXLSX) {
+    toast(state.lang==="ar" ? "الملف يجب أن يكون CSV أو Excel" : "File must be CSV or Excel (.xlsx / .xls)");
     return;
   }
+
   const reader = new FileReader();
+  reader.onerror = () => toast(state.lang==="ar" ? "فشل قراءة الملف" : "Couldn't read the file");
   reader.onload = (e) => {
     try {
-      csvParseResult = parseCSV(e.target.result);
+      if (isXLSX) {
+        if (typeof XLSX === "undefined") {
+          toast(state.lang==="ar"
+            ? "مكتبة Excel لم تُحمَّل — تحقق من الإنترنت وأعد المحاولة"
+            : "Excel library didn't load — check internet and try again");
+          return;
+        }
+        csvParseResult = parseXLSX(e.target.result);
+      } else {
+        csvParseResult = parseCSV(e.target.result);
+      }
       if (!csvParseResult.headers.length || !csvParseResult.rows.length) {
         toast(state.lang==="ar" ? "الملف فارغ" : "File looks empty");
         return;
@@ -2503,8 +2521,69 @@ function handleFile(file) {
       toast(state.lang==="ar" ? "فشل قراءة الملف" : "Couldn't read the file");
     }
   };
-  reader.onerror = () => toast(state.lang==="ar" ? "فشل قراءة الملف" : "Couldn't read the file");
-  reader.readAsText(file);
+
+  if (isXLSX) {
+    reader.readAsArrayBuffer(file);
+  } else {
+    reader.readAsText(file);
+  }
+}
+
+/* Parse an Excel file (ArrayBuffer) into the same {headers, rows} shape parseCSV produces.
+   Picks the largest sheet in the workbook (Bosta exports occasionally have an empty "summary" tab). */
+function parseXLSX(arrayBuffer) {
+  const data = new Uint8Array(arrayBuffer);
+  // cellDates:true makes date cells come through as JS Date objects, which our
+  // parseDateAny can handle via the Date.parse() fallback.
+  const wb = XLSX.read(data, { type: "array", cellDates: true });
+  if (!wb.SheetNames.length) throw new Error("No sheets");
+
+  // Pick the sheet with the most rows
+  let bestName = wb.SheetNames[0];
+  let bestCount = -1;
+  for (const n of wb.SheetNames) {
+    const sheet = wb.Sheets[n];
+    const ref = sheet["!ref"];
+    if (!ref) continue;
+    const range = XLSX.utils.decode_range(ref);
+    const rowCount = range.e.r - range.s.r;
+    if (rowCount > bestCount) { bestCount = rowCount; bestName = n; }
+  }
+
+  const sheet = wb.Sheets[bestName];
+  // header:1 returns a 2D array like parseCSV. raw:false gives formatted values
+  // (strings for numbers, ISO-ish for dates since cellDates is true).
+  const aoa = XLSX.utils.sheet_to_json(sheet, {
+    header: 1,
+    defval: "",
+    raw: false,
+    dateNF: "yyyy-mm-dd",
+    blankrows: false
+  });
+  if (!aoa.length) return { headers: [], rows: [] };
+
+  // Skip a "title row" at the top (e.g. "Bosta Export — Jan 2025") if it's
+  // sparse and the next row looks like real headers.
+  let headerRowIdx = 0;
+  const countFilled = (arr) => (arr || []).filter(v => String(v || "").trim() !== "").length;
+  if (aoa.length >= 2 && countFilled(aoa[0]) <= 2 && countFilled(aoa[1]) >= 3) {
+    headerRowIdx = 1;
+  }
+
+  const headers = (aoa[headerRowIdx] || []).map(h => String(h || "").trim());
+  const rows = aoa.slice(headerRowIdx + 1)
+    .map(r => headers.map((_, i) => {
+      const v = r[i];
+      if (v === undefined || v === null) return "";
+      // Date objects — convert to ISO date string so parseDateAny recognizes it
+      if (v instanceof Date) {
+        if (isNaN(v)) return "";
+        return v.toISOString().slice(0,10);
+      }
+      return String(v);
+    }))
+    .filter(r => r.some(v => v && v.trim() !== ""));
+  return { headers, rows };
 }
 
 /* Tiny CSV parser — handles quoted values, commas inside quotes, escaped quotes. */
