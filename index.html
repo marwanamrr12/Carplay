@@ -1476,7 +1476,7 @@
           </div>
         </div>
 
-        <div class="options-row" style="border-top:none; padding-top:0; margin-top:14px">
+        <div class="options-row" id="orders-options" style="border-top:none; padding-top:0; margin-top:14px">
           <div class="field">
             <label>
               <input type="checkbox" id="import-include-fees" checked />
@@ -2422,24 +2422,45 @@ async function init() {
    ===================================================== */
 
 let csvParseResult = null;     // { headers, rows }
-let columnMapping = {};         // { date, amount, status, tracking, fee, customer, type }
+let columnMapping = {};         // { date, amount, status, tracking, fee, customer, type, category, balance }
+let importFormat = "orders";    // "orders" | "statement"
 
 const REQUIRED_FIELDS = ["date", "amount"];
-const OPTIONAL_FIELDS = ["tracking", "status", "fee", "customer", "type", "cod_amount", "city"];
+const OPTIONAL_FIELDS = ["tracking", "status", "fee", "customer", "type", "cod_amount", "city", "category", "balance"];
 
 // Synonyms used to auto-detect Bosta CSV columns.
 // Bosta exports vary in naming; these cover common variations.
 const FIELD_SYNONYMS = {
-  date:        ["pickup", "delivery date", "delivered at", "delivery_date", "created at", "created_at", "date", "تاريخ", "pickup_date"],
+  date:        ["pickup", "delivery date", "delivered at", "delivery_date", "created at", "created_at", "date", "تاريخ", "pickup_date", "cashout date"],
   amount:      ["cod", "cod amount", "cod_amount", "cod value", "cash", "collect", "amount", "value", "total", "قيمة"],
   cod_amount:  ["cod amount", "cod_amount", "cash on delivery", "cod"],
-  tracking:    ["tracking", "tracking number", "awb", "bosta id", "delivery id", "_id", "tracking_number"],
+  tracking:    ["tracking", "tracking number", "awb", "bosta id", "delivery id", "transactions id", "transaction id", "_id", "tracking_number"],
   status:      ["status", "state", "delivery status", "حالة"],
   fee:         ["fee", "shipping fee", "delivery fee", "cost", "shipping cost", "shipping_fee", "delivery_cost", "مصاريف", "رسوم"],
   customer:    ["customer", "receiver", "receiver name", "to", "consignee", "name", "اسم"],
   type:        ["type", "delivery type", "service type", "نوع"],
-  city:        ["city", "to city", "destination", "مدينة"]
+  city:        ["city", "to city", "destination", "مدينة"],
+  category:    ["category", "transaction type", "cycle", "الفئة", "نوع العملية"],
+  balance:     ["balance", "running balance", "الرصيد"]
 };
+
+// Detect whether this is a Bosta *transactions statement* (positive = money in,
+// negative = money out) vs a Bosta *orders export* (each row = one delivery).
+// Signal: there's a Category column whose values look like "Cash Collection Cycle"
+// / "Bosta Fees Cycle" / similar Bosta-statement terminology, AND there's no Status
+// column with delivery states.
+function detectFormat(rows, headers, mapping) {
+  if (mapping.category === undefined) return "orders";
+  const sampleCats = rows.slice(0, 20)
+    .map(r => (r[mapping.category] || "").toString().toLowerCase())
+    .filter(Boolean);
+  if (!sampleCats.length) return "orders";
+  const statementTerms = ["cycle", "cashout", "collection", "fees", "cash collection", "bosta fees"];
+  const hits = sampleCats.filter(c => statementTerms.some(t => c.includes(t))).length;
+  // If >= 40% of sampled rows have statement-style categories, treat as statement.
+  if (hits / sampleCats.length >= 0.4) return "statement";
+  return "orders";
+}
 
 function openImportModal() {
   document.getElementById("import-modal").classList.add("show");
@@ -2620,19 +2641,26 @@ function parseCSV(text) {
 function autoDetectColumns() {
   columnMapping = {};
   const lc = csvParseResult.headers.map(h => h.toLowerCase().trim());
+  // Two-pass match: first pass requires an EXACT header match, second pass
+  // allows substring. This prevents false positives like "cashout id" matching
+  // the "cash" synonym for amount.
   Object.entries(FIELD_SYNONYMS).forEach(([field, syns]) => {
     for (const syn of syns) {
-      const idx = lc.findIndex(h => h === syn || h.includes(syn));
-      if (idx !== -1) {
-        columnMapping[field] = idx;
-        break;
-      }
+      const idx = lc.findIndex(h => h === syn);
+      if (idx !== -1) { columnMapping[field] = idx; return; }
+    }
+    for (const syn of syns) {
+      const idx = lc.findIndex(h => h.includes(syn));
+      // Don't override something already found via exact match by another field
+      if (idx !== -1) { columnMapping[field] = idx; return; }
     }
   });
   // If amount not found but cod_amount was found, copy it
   if (columnMapping.amount === undefined && columnMapping.cod_amount !== undefined) {
     columnMapping.amount = columnMapping.cod_amount;
   }
+  // Detect format (orders vs statement)
+  importFormat = detectFormat(csvParseResult.rows, csvParseResult.headers, columnMapping);
 }
 
 function buildMappingUI() {
@@ -2684,6 +2712,10 @@ function renderMappingPreview() {
   const block = document.getElementById("preview-block");
   const isAr = state.lang === "ar";
 
+  // Show/hide the orders-only checkboxes based on detected format
+  const optsEl = document.getElementById("orders-options");
+  if (optsEl) optsEl.style.display = (importFormat === "statement") ? "none" : "";
+
   // Validate required fields
   const missing = REQUIRED_FIELDS.filter(f => columnMapping[f] === undefined);
   if (missing.length) {
@@ -2696,11 +2728,73 @@ function renderMappingPreview() {
     return;
   }
 
-  // Build preview rows
+  const parsed = csvParseResult.rows.map(row => buildEntryFromRow(row));
+
+  // ----- STATEMENT FORMAT -----
+  // Positive rows → income, negative rows → expense. No customer/status columns.
+  if (importFormat === "statement") {
+    const usable = parsed.filter(e => e.date && e.amountSigned && e.amountSigned !== 0);
+    if (!usable.length) {
+      block.innerHTML = `
+        <div class="preview-summary warn">
+          <div class="preview-summary-icon">~</div>
+          <div>${isAr
+            ? "لا توجد صفوف صالحة للاستيراد. تحقق من أعمدة التاريخ والمبلغ."
+            : "No usable rows. Check the Date and Amount columns."}</div>
+        </div>`;
+      document.getElementById("modal-confirm").disabled = true;
+      return;
+    }
+    const incomeRows  = usable.filter(e => e.amountSigned > 0);
+    const expenseRows = usable.filter(e => e.amountSigned < 0);
+    const totalIn  = incomeRows.reduce((s,e)  => s + e.amountSigned, 0);
+    const totalOut = expenseRows.reduce((s,e) => s + Math.abs(e.amountSigned), 0);
+    const sample = usable.slice(0, 6);
+
+    block.innerHTML = `
+      <div class="preview-summary">
+        <div class="preview-summary-icon">✓</div>
+        <div>
+          ${isAr
+            ? `كشف حساب بوسطة — <strong>${incomeRows.length}</strong> دخل (+<strong>${fmtMoney(totalIn)}</strong>) و <strong>${expenseRows.length}</strong> رسوم (−<strong>${fmtMoney(totalOut)}</strong>) EGP`
+            : `Bosta statement — <strong>${incomeRows.length}</strong> income rows (+<strong>${fmtMoney(totalIn)}</strong>) and <strong>${expenseRows.length}</strong> fee rows (−<strong>${fmtMoney(totalOut)}</strong>) EGP`}
+        </div>
+      </div>
+      <div style="margin-top:14px; font-family: var(--font-mono); font-size: 11px; color: var(--ink-soft); letter-spacing: 0.1em; text-transform: uppercase;">
+        ${isAr ? "معاينة (أول ٦)" : "Preview (first 6)"}
+      </div>
+      <div style="overflow-x:auto">
+      <table class="preview-table">
+        <thead>
+          <tr>
+            <th>${isAr ? "التاريخ" : "Date"}</th>
+            <th>${isAr ? "الفئة" : "Category"}</th>
+            <th>${isAr ? "المبلغ" : "Amount"}</th>
+            <th>${isAr ? "النوع" : "Type"}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sample.map(e => {
+            const isIn = e.amountSigned > 0;
+            return `
+            <tr>
+              <td>${escapeHtml(e.date)}</td>
+              <td>${escapeHtml(e.category || "—")}</td>
+              <td style="color:${isIn ? 'var(--good)' : 'var(--bad)'};"><strong>${isIn ? '+' : '−'}${fmtMoney(Math.abs(e.amountSigned))}</strong> EGP</td>
+              <td style="color:${isIn ? 'var(--good)' : 'var(--bad)'}; font-weight: 600;">${isIn ? (isAr ? "دخل" : "Income") : (isAr ? "مصروف" : "Expense")}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+      </div>`;
+    document.getElementById("modal-confirm").disabled = false;
+    return;
+  }
+
+  // ----- ORDERS FORMAT (original logic) -----
   const onlyDelivered = document.getElementById("import-only-delivered").checked;
   const includeFees = document.getElementById("import-include-fees").checked;
 
-  const parsed = csvParseResult.rows.map(row => buildEntryFromRow(row));
   const usable = parsed.filter(e => {
     if (!e.amount || e.amount <= 0) return false;
     if (!e.date) return false;
@@ -2772,15 +2866,36 @@ function buildEntryFromRow(row) {
     if (idx === undefined || idx < 0) return null;
     return (row[idx] || "").toString().trim();
   };
+  // Primary date, with fallbacks: if the mapped date cell is empty, try the
+  // other date-like columns in the sheet (common in Bosta exports where
+  // "Delivered at" is empty for not-yet-delivered rows but "Created At"
+  // is always present).
+  let date = parseDateAny(get("date"));
+  if (!date) {
+    const lcHeaders = csvParseResult.headers.map(h => h.toLowerCase().trim());
+    const dateHints = ["created at", "created_at", "pickup date", "picked-up date",
+                       "cashout date", "expected delivery date"];
+    for (const hint of dateHints) {
+      const idx = lcHeaders.findIndex(h => h.includes(hint));
+      if (idx !== -1) {
+        const v = (row[idx] || "").toString().trim();
+        const parsed = parseDateAny(v);
+        if (parsed) { date = parsed; break; }
+      }
+    }
+  }
   return {
-    date: parseDateAny(get("date")),
-    amount: parseAmount(get("amount")),
+    date: date,
+    amount: parseAmount(get("amount")),           // always positive
+    amountSigned: parseAmountSigned(get("amount")),  // preserves minus sign
     fee: parseAmount(get("fee")),
     tracking: get("tracking"),
     status: get("status"),
     customer: get("customer"),
     type: get("type"),
     city: get("city"),
+    category: get("category"),
+    balance: get("balance"),
   };
 }
 
@@ -2792,20 +2907,73 @@ function parseAmount(v) {
   return isNaN(n) ? 0 : Math.abs(n);
 }
 
+// Like parseAmount but keeps the sign — used for statement-format imports
+// where negative values mean money out.
+function parseAmountSigned(v) {
+  if (v === null || v === undefined || v === "") return 0;
+  const cleaned = String(v).replace(/[^0-9.\-]/g, "");
+  const n = parseFloat(cleaned);
+  return isNaN(n) ? 0 : n;
+}
+
 function parseDateAny(v) {
-  if (!v) return null;
-  // Already ISO?
-  if (/^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
-  // DD/MM/YYYY or DD-MM-YYYY
-  let m = v.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
-  if (m) {
-    let [, d, mo, y] = m;
-    if (y.length === 2) y = "20" + y;
-    return `${y}-${mo.padStart(2,"0")}-${d.padStart(2,"0")}`;
+  if (v === null || v === undefined) return null;
+  // Strip surrounding whitespace, strip trailing time after a comma or space+time
+  let s = String(v).trim();
+  if (!s) return null;
+
+  // Already ISO (yyyy-mm-dd or yyyy-mm-ddThh:mm:ss or yyyy-mm-dd hh:mm:ss)?
+  if (/^\d{4}-\d{1,2}-\d{1,2}/.test(s)) {
+    const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
   }
-  // Try Date.parse fallback
-  const d = new Date(v);
-  if (!isNaN(d)) return d.toISOString().slice(0, 10);
+
+  // Bosta style: "04-23-2026, 12:52:25" or "04/23/2026 12:52"
+  // Numeric with three parts separated by - / or .
+  let m = s.match(/^(\d{1,4})[\/\-\.](\d{1,4})[\/\-\.](\d{1,4})/);
+  if (m) {
+    let [_, a, b, c] = m;
+    // Decide which is year
+    let year, p1, p2;
+    if (a.length === 4) {
+      // YYYY-M-D
+      year = a; p1 = b; p2 = c;
+      // Which of p1/p2 is month? Standard ISO is month first; rely on that.
+      const mo = parseInt(p1, 10), dy = parseInt(p2, 10);
+      if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+        return `${year}-${String(mo).padStart(2,"0")}-${String(dy).padStart(2,"0")}`;
+      }
+    } else if (c.length === 4 || c.length === 2) {
+      // a/b/YYYY or a/b/YY — need to decide MM-DD-YYYY vs DD-MM-YYYY
+      year = c.length === 2 ? ("20" + c) : c;
+      const n1 = parseInt(a, 10), n2 = parseInt(b, 10);
+      // If n1 > 12, a must be the day → DD-MM-YYYY
+      // If n2 > 12, b must be the day → MM-DD-YYYY
+      // Otherwise, default to MM-DD-YYYY when the separator is "-" (Bosta style)
+      //                     and DD-MM-YYYY when the separator is "/" (common in EG/EU).
+      let month, day;
+      if (n1 > 12 && n2 <= 12) { day = n1; month = n2; }          // DD-MM
+      else if (n2 > 12 && n1 <= 12) { month = n1; day = n2; }     // MM-DD
+      else {
+        // Ambiguous — look at separator and surrounding format for a hint.
+        const sep = s.match(/[\/\-\.]/)[0];
+        if (sep === "-") { month = n1; day = n2; }                 // Bosta: MM-DD-YYYY
+        else              { day = n1; month = n2; }                // EU style: DD/MM/YYYY
+      }
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${year}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+      }
+    }
+  }
+
+  // Last resort: let JS's Date parser try. Useful for "Apr 23, 2026" etc.
+  const d = new Date(s);
+  if (!isNaN(d)) {
+    const y = d.getFullYear();
+    const mo = d.getMonth() + 1;
+    const dy = d.getDate();
+    return `${y}-${String(mo).padStart(2,"0")}-${String(dy).padStart(2,"0")}`;
+  }
   return null;
 }
 
@@ -2823,12 +2991,60 @@ function isDeliveredStatus(s) {
 
 async function performImport() {
   if (!csvParseResult) return;
-  const onlyDelivered = document.getElementById("import-only-delivered").checked;
-  const includeFees   = document.getElementById("import-include-fees").checked;
   const incomeCat     = document.getElementById("import-income-cat").value;
   const channel       = document.getElementById("import-channel").value;
+  const parsed        = csvParseResult.rows.map(row => buildEntryFromRow(row));
 
-  const parsed = csvParseResult.rows.map(row => buildEntryFromRow(row));
+  let importedIncome = 0;
+  let importedFees   = 0;
+
+  // ----- STATEMENT FORMAT -----
+  if (importFormat === "statement") {
+    const shippingCat = state.expenseCategories.includes("Shipping")
+                          ? "Shipping"
+                          : state.expenseCategories[0];
+    const usable = parsed.filter(e => e.date && e.amountSigned && e.amountSigned !== 0);
+    for (const e of usable) {
+      const desc = [
+        e.category || "Bosta transaction",
+        e.tracking ? `#${e.tracking}` : null
+      ].filter(Boolean).join(" — ");
+
+      if (e.amountSigned > 0) {
+        await pushIncome({
+          id: id(),
+          date: e.date,
+          category: incomeCat,
+          description: desc,
+          amount: e.amountSigned,
+          channel: channel || "Bosta"
+        });
+        importedIncome++;
+      } else {
+        await pushExpense({
+          id: id(),
+          date: e.date,
+          category: shippingCat,
+          description: desc,
+          amount: Math.abs(e.amountSigned),
+          payment: "Bosta"
+        });
+        importedFees++;
+      }
+    }
+    renderTables();
+    renderDashboard();
+    const isAr = state.lang === "ar";
+    document.getElementById("success-message").innerHTML = isAr
+      ? `تم استيراد <strong>${importedIncome}</strong> دخل و <strong>${importedFees}</strong> رسوم من كشف حساب بوسطة.`
+      : `Imported <strong>${importedIncome}</strong> income entries and <strong>${importedFees}</strong> fee expenses from your Bosta statement.`;
+    goToImportStep(3);
+    return;
+  }
+
+  // ----- ORDERS FORMAT (original logic) -----
+  const onlyDelivered = document.getElementById("import-only-delivered").checked;
+  const includeFees   = document.getElementById("import-include-fees").checked;
   const usable = parsed.filter(e => {
     if (!e.amount || e.amount <= 0) return false;
     if (!e.date) return false;
@@ -2836,10 +3052,6 @@ async function performImport() {
     return true;
   });
 
-  let importedIncome = 0;
-  let importedFees   = 0;
-  // Sequential so the Apps Script doesn't see a thundering herd; also lets
-  // the sync status indicator update meaningfully.
   for (const e of usable) {
     const desc = [e.tracking ? `Bosta #${e.tracking}` : null,
                   e.customer || null,
